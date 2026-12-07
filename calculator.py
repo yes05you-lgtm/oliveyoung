@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import re
 import uuid
 from datetime import date, datetime, timedelta
 
@@ -9,6 +10,18 @@ logger = logging.getLogger(__name__)
 MIN_ELIGIBLE_HOURS = 4.0
 DEFAULT_EARN_POINTS = 4000
 DEFAULT_EXPIRE_DAYS = 31
+
+
+def get_profile_path(profiles_dir, nickname):
+    """닉네임을 안전한 파일명으로 변환해 프로필 JSON 경로를 반환한다."""
+    if not isinstance(nickname, str) or not nickname.strip():
+        raise ValueError("닉네임을 입력해 주세요.")
+    clean_nick = nickname.strip()
+    safe_name = re.sub(r"[^0-9a-zA-Z가-힣_-]", "_", clean_nick)
+    if not safe_name:
+        raise ValueError("사용할 수 없는 닉네임입니다.")
+    os.makedirs(profiles_dir, exist_ok=True)
+    return os.path.join(profiles_dir, f"{safe_name}.json")
 
 
 def parse_date(date_str):
@@ -429,7 +442,15 @@ def save_initial_setup(
         "reference_date": ref_dt.isoformat(),
         "weekly_work_days": valid_days,
     }
-    data["initial_points"].extend(new_initial)
+    existing_initial_keys = {
+        (item.get("expire_date"), item.get("earned_points"), item.get("detail"))
+        for item in data["initial_points"]
+    }
+    for item in new_initial:
+        key = (item.get("expire_date"), item.get("earned_points"), item.get("detail"))
+        if key not in existing_initial_keys:
+            data["initial_points"].append(item)
+            existing_initial_keys.add(key)
 
     # 현재 날짜 기준 향후 31일간 주 소정 근무일을 자동으로 적립 예정(7.5시간, 4,000P)에 추가
     if valid_days:
@@ -489,6 +510,11 @@ def add_work_logs_batch(file_path, work_dates, hours, points=DEFAULT_EARN_POINTS
         new_entries.append(entry)
 
     data = load_data(file_path)
+    existing_work_dates = {w.get("work_date") for w in data["work_logs"]}
+    for entry in new_entries:
+        if entry["work_date"] in existing_work_dates:
+            raise ValueError(f"{entry['work_date']} 근무 기록은 이미 등록되어 있습니다.")
+
     data["work_logs"].extend(new_entries)
     save_data(file_path, data)
     eff_today = _resolve_today(data, today=today)

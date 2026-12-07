@@ -1,5 +1,6 @@
 import logging
 import os
+from urllib.parse import unquote
 
 from dotenv import load_dotenv
 from flask import Flask, jsonify, render_template, request
@@ -16,7 +17,18 @@ logger = logging.getLogger(__name__)
 
 app = Flask(__name__)
 
-DATA_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "points_data.json")
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DATA_FILE = os.path.join(BASE_DIR, "points_data.json")
+PROFILES_DIR = os.path.join(BASE_DIR, "profiles")
+
+
+def _get_data_file():
+    """요청 헤더(X-Nickname) 또는 쿼리의 닉네임에 해당하는 데이터 파일 경로를 반환한다."""
+    raw_nick = request.headers.get("X-Nickname") or request.args.get("nickname") or ""
+    nickname = unquote(raw_nick).strip()
+    if nickname:
+        return calculator.get_profile_path(PROFILES_DIR, nickname)
+    return DATA_FILE
 
 
 @app.get("/health")
@@ -46,7 +58,7 @@ def get_points():
     """저장된 포인트 내역과 요약 정보를 반환한다."""
     logger.info("[REQUEST] GET /api/points")
     try:
-        result = calculator.get_ledger_response(DATA_FILE)
+        result = calculator.get_ledger_response(_get_data_file())
         logger.info(
             "[RESPONSE] GET /api/points work=%d use=%d errors=%d",
             len(result["work_logs"]),
@@ -79,9 +91,10 @@ def add_initial():
         weekly_work_days,
     )
     try:
+        data_file = _get_data_file()
         if reference_date is not None or total_points is not None:
             result = calculator.save_initial_setup(
-                DATA_FILE,
+                data_file,
                 reference_date_str=reference_date,
                 total_points=total_points,
                 expire_date_str=expire_date,
@@ -91,7 +104,7 @@ def add_initial():
             )
         else:
             result = calculator.add_initial_point(
-                DATA_FILE,
+                data_file,
                 expire_date_str=expire_date,
                 points=body.get("points"),
             )
@@ -123,7 +136,7 @@ def add_work():
     logger.info("[REQUEST] POST /api/work dates=%s hours=%s points=%s", work_dates, hours, default_point)
     try:
         result = calculator.add_work_logs_batch(
-            DATA_FILE,
+            _get_data_file(),
             work_dates=work_dates,
             hours=hours,
             points=default_point,
@@ -154,7 +167,7 @@ def add_use():
     logger.info("[REQUEST] POST /api/use date=%s amount=%s", use_date, amount)
     try:
         result = calculator.add_use_log(
-            DATA_FILE,
+            _get_data_file(),
             use_date_str=use_date,
             amount=amount,
             memo=memo,
@@ -178,7 +191,7 @@ def delete_item(kind, item_id):
     """적립/사용 내역에서 특정 항목을 삭제하고 재계산된 전체 JSON을 반환한다."""
     logger.info("[REQUEST] DELETE /api/item/%s/%s", kind, item_id)
     try:
-        result = calculator.delete_ledger_item(DATA_FILE, kind=kind, item_id=item_id)
+        result = calculator.delete_ledger_item(_get_data_file(), kind=kind, item_id=item_id)
         logger.info("[RESPONSE] DELETE /api/item/%s/%s 완료", kind, item_id)
         return jsonify(result), 200
     except ValueError as exc:
@@ -194,7 +207,7 @@ def reset_points():
     """저장된 모든 포인트 데이터를 초기화한다."""
     logger.info("[REQUEST] DELETE /api/reset")
     try:
-        result = calculator.reset_data(DATA_FILE)
+        result = calculator.reset_data(_get_data_file())
         logger.info("[RESPONSE] DELETE /api/reset 초기화 완료")
         return jsonify(result), 200
     except Exception as exc:

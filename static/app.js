@@ -14,6 +14,41 @@ const KIND_LABELS = {
   use: "포인트 사용",
 };
 
+const NICKNAME_KEY = "oy_nickname";
+let currentNickname = "";
+
+function applyNicknameTitle(nick) {
+  const titleEl = document.getElementById("app-title");
+  if (nick) {
+    const fullTitle = `${nick}님의 올리브영 근무 포인트 계산기`;
+    titleEl.textContent = fullTitle;
+    document.title = fullTitle;
+  } else {
+    titleEl.textContent = "올리브영 근무 포인트 계산기";
+    document.title = "올리브영 근무 포인트 계산기";
+  }
+}
+
+function openNicknameModal(prefill = "") {
+  const modal = document.getElementById("nickname-modal");
+  const input = document.getElementById("nickname-input");
+  input.value = prefill;
+  modal.classList.remove("hidden");
+  setTimeout(() => input.focus(), 50);
+}
+
+function closeNicknameModal() {
+  document.getElementById("nickname-modal").classList.add("hidden");
+}
+
+function apiFetch(url, options = {}) {
+  const headers = { ...(options.headers || {}) };
+  if (currentNickname) {
+    headers["X-Nickname"] = encodeURIComponent(currentNickname);
+  }
+  return fetch(url, { ...options, headers });
+}
+
 const weeklyDays = new Set();
 
 function formatPoints(value) {
@@ -179,7 +214,7 @@ function renderLedger(data) {
 async function fetchPoints() {
   console.log("[FETCH]   포인트 현황 조회 요청");
   try {
-    const res = await fetch("/api/points");
+    const res = await apiFetch("/api/points");
     const data = await res.json();
     if (!res.ok) {
       throw new Error(data.error || "포인트 현황을 불러오지 못했습니다.");
@@ -201,7 +236,7 @@ async function handleInitialSubmit(event) {
 
   console.log(`[ADD]     기준 설정 요청 (현재일: ${reference_date}, 보유: ${total_points}P, 소멸일: ${expire_date}, 소멸: ${expiring_points}P, 소정근무일: ${weekly_work_days.join(",")})`);
   try {
-    const res = await fetch("/api/initial", {
+    const res = await apiFetch("/api/initial", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -233,7 +268,7 @@ async function handleWorkSubmit(event) {
 
   console.log(`[ADD]     근무 기록 등록 요청 (${work_date}, ${hours}시간, 4000P)`);
   try {
-    const res = await fetch("/api/work", {
+    const res = await apiFetch("/api/work", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ work_date, hours }),
@@ -258,7 +293,7 @@ async function handleUseSubmit(event) {
 
   console.log(`[USE]     포인트 사용 등록 요청 (${use_date}, ${amount}P)`);
   try {
-    const res = await fetch("/api/use", {
+    const res = await apiFetch("/api/use", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ use_date, amount, memo }),
@@ -280,7 +315,7 @@ async function handleUseSubmit(event) {
 async function handleDeleteItem(kind, id) {
   if (!id) return;
   try {
-    const res = await fetch(`/api/item/${kind}/${id}`, { method: "DELETE" });
+    const res = await apiFetch(`/api/item/${kind}/${id}`, { method: "DELETE" });
     const data = await res.json();
     if (!res.ok) {
       throw new Error(data.error || "내역 삭제에 실패했습니다.");
@@ -294,23 +329,41 @@ async function handleDeleteItem(kind, id) {
 }
 
 async function handleReset() {
-  if (!confirm("저장된 모든 보유·근무·포인트 사용 내역을 초기화할까요?")) {
+  if (!confirm("저장된 모든 보유·근무·포인트 사용 내역과 닉네임 설정을 초기화할까요?")) {
     return;
   }
   try {
-    const res = await fetch("/api/reset", { method: "DELETE" });
+    const res = await apiFetch("/api/reset", { method: "DELETE" });
     const data = await res.json();
     if (!res.ok) {
       throw new Error(data.error || "초기화에 실패했습니다.");
     }
+    localStorage.removeItem(NICKNAME_KEY);
+    currentNickname = "";
+    applyNicknameTitle("");
     weeklyDays.clear();
     syncWeeklyChips();
     showAlert("모든 내역이 초기화되었습니다.", true);
     renderLedger(data);
+    openNicknameModal("");
   } catch (err) {
     console.error("[ERROR]   요청 중 오류 발생:", err.message);
     showAlert(err.message, false);
   }
+}
+
+function handleNicknameSubmit(event) {
+  event.preventDefault();
+  const nick = document.getElementById("nickname-input").value.trim();
+  if (!nick) {
+    return;
+  }
+  currentNickname = nick;
+  localStorage.setItem(NICKNAME_KEY, nick);
+  applyNicknameTitle(nick);
+  closeNicknameModal();
+  showAlert(`${nick}님의 포인트 데이터를 불러왔습니다.`, true);
+  fetchPoints();
 }
 
 document.addEventListener("DOMContentLoaded", () => {
@@ -331,11 +384,22 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   });
 
+  document.getElementById("nickname-form").addEventListener("submit", handleNicknameSubmit);
+  document.getElementById("change-nick-btn").addEventListener("click", () => {
+    openNicknameModal(currentNickname);
+  });
   document.getElementById("initial-form").addEventListener("submit", handleInitialSubmit);
   document.getElementById("work-form").addEventListener("submit", handleWorkSubmit);
   document.getElementById("use-form").addEventListener("submit", handleUseSubmit);
   document.getElementById("reset-btn").addEventListener("click", handleReset);
 
   console.log("[PAGE]    페이지 로드 완료");
-  fetchPoints();
+  const savedNick = (localStorage.getItem(NICKNAME_KEY) || "").trim();
+  if (savedNick) {
+    currentNickname = savedNick;
+    applyNicknameTitle(savedNick);
+    fetchPoints();
+  } else {
+    openNicknameModal("");
+  }
 });

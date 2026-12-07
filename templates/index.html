@@ -10,10 +10,13 @@
   <div class="container">
     <header class="header">
       <div>
-        <h1>올리브영 근무 포인트 계산기</h1>
+        <h1 id="app-title">올리브영 근무 포인트 계산기</h1>
         <p class="subtitle">하루 4시간 이상 근무 시 다음날 적립 · 적립일로부터 31일 이내 사용 (선입선출 자동 계산)</p>
       </div>
-      <button type="button" id="reset-btn" class="btn btn-outline">전체 초기화</button>
+      <div class="header-actions">
+        <button type="button" id="change-nick-btn" class="btn btn-outline">닉네임 전환</button>
+        <button type="button" id="reset-btn" class="btn btn-outline">전체 초기화</button>
+      </div>
     </header>
 
     <div id="alert-box" class="alert hidden" role="alert"></div>
@@ -146,6 +149,20 @@
         </table>
       </div>
     </section>
+  </div>
+
+  <div id="nickname-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="nick-modal-title">
+    <div class="modal-card">
+      <h2 id="nick-modal-title">닉네임 설정</h2>
+      <p class="hint">사용할 닉네임을 입력하면 내 포인트 내역이 해당 닉네임으로 자동 저장됩니다. (전체 초기화 전까지 유지)</p>
+      <form id="nickname-form">
+        <div class="form-group">
+          <label for="nickname-input">닉네임</label>
+          <input type="text" id="nickname-input" maxlength="20" placeholder="예: 민지" required />
+        </div>
+        <button type="submit" class="btn btn-primary">시작하기</button>
+      </form>
+    </div>
   </div>
 
   <script src="{{ url_for('static', filename='app.js') }}"></script>
