@@ -53,21 +53,25 @@ def index():
     return render_template("index.html")
 
 
-@app.get("/api/points")
+@app.route("/api/points", methods=["GET", "POST"])
 def get_points():
     """저장된 포인트 내역과 요약 정보를 반환한다."""
-    logger.info("[REQUEST] GET /api/points")
+    logger.info("[REQUEST] %s /api/points", request.method)
+    body = request.get_json(silent=True) or {}
     try:
-        result = calculator.get_ledger_response(_get_data_file())
+        if request.method == "POST" and "ledger" in body:
+            result = calculator.process_get_ledger(body.get("ledger"))
+        else:
+            result = calculator.get_ledger_response(_get_data_file())
         logger.info(
-            "[RESPONSE] GET /api/points work=%d use=%d errors=%d",
+            "[RESPONSE] /api/points work=%d use=%d errors=%d",
             len(result["work_logs"]),
             len(result["use_logs"]),
             len(result["errors"]),
         )
         return jsonify(result), 200
     except Exception as exc:
-        logger.exception("[ERROR] GET /api/points 실패")
+        logger.exception("[ERROR] /api/points 실패")
         return jsonify({"error": str(exc)}), 500
 
 
@@ -91,10 +95,9 @@ def add_initial():
         weekly_work_days,
     )
     try:
-        data_file = _get_data_file()
-        if reference_date is not None or total_points is not None:
-            result = calculator.save_initial_setup(
-                data_file,
+        if "ledger" in body:
+            result = calculator.process_initial_setup(
+                body.get("ledger"),
                 reference_date_str=reference_date,
                 total_points=total_points,
                 expire_date_str=expire_date,
@@ -103,11 +106,23 @@ def add_initial():
                 expire_days=expire_days,
             )
         else:
-            result = calculator.add_initial_point(
-                data_file,
-                expire_date_str=expire_date,
-                points=body.get("points"),
-            )
+            data_file = _get_data_file()
+            if reference_date is not None or total_points is not None:
+                result = calculator.save_initial_setup(
+                    data_file,
+                    reference_date_str=reference_date,
+                    total_points=total_points,
+                    expire_date_str=expire_date,
+                    expiring_points=expiring_points,
+                    weekly_work_days=weekly_work_days,
+                    expire_days=expire_days,
+                )
+            else:
+                result = calculator.add_initial_point(
+                    data_file,
+                    expire_date_str=expire_date,
+                    points=body.get("points"),
+                )
         logger.info(
             "[RESPONSE] POST /api/initial initial=%d errors=%d",
             len(result["initial_points"]),
@@ -135,13 +150,22 @@ def add_work():
 
     logger.info("[REQUEST] POST /api/work dates=%s hours=%s points=%s", work_dates, hours, default_point)
     try:
-        result = calculator.add_work_logs_batch(
-            _get_data_file(),
-            work_dates=work_dates,
-            hours=hours,
-            points=default_point,
-            expire_days=expire_days,
-        )
+        if "ledger" in body:
+            result = calculator.process_add_work(
+                body.get("ledger"),
+                work_dates=work_dates,
+                hours=hours,
+                points=default_point,
+                expire_days=expire_days,
+            )
+        else:
+            result = calculator.add_work_logs_batch(
+                _get_data_file(),
+                work_dates=work_dates,
+                hours=hours,
+                points=default_point,
+                expire_days=expire_days,
+            )
         logger.info(
             "[RESPONSE] POST /api/work work=%d errors=%d",
             len(result["work_logs"]),
@@ -166,12 +190,20 @@ def add_use():
 
     logger.info("[REQUEST] POST /api/use date=%s amount=%s", use_date, amount)
     try:
-        result = calculator.add_use_log(
-            _get_data_file(),
-            use_date_str=use_date,
-            amount=amount,
-            memo=memo,
-        )
+        if "ledger" in body:
+            result = calculator.process_add_use(
+                body.get("ledger"),
+                use_date_str=use_date,
+                amount=amount,
+                memo=memo,
+            )
+        else:
+            result = calculator.add_use_log(
+                _get_data_file(),
+                use_date_str=use_date,
+                amount=amount,
+                memo=memo,
+            )
         logger.info(
             "[RESPONSE] POST /api/use use=%d errors=%d",
             len(result["use_logs"]),
@@ -190,8 +222,12 @@ def add_use():
 def delete_item(kind, item_id):
     """적립/사용 내역에서 특정 항목을 삭제하고 재계산된 전체 JSON을 반환한다."""
     logger.info("[REQUEST] DELETE /api/item/%s/%s", kind, item_id)
+    body = request.get_json(silent=True) or {}
     try:
-        result = calculator.delete_ledger_item(_get_data_file(), kind=kind, item_id=item_id)
+        if "ledger" in body:
+            result = calculator.process_delete_item(body.get("ledger"), kind=kind, item_id=item_id)
+        else:
+            result = calculator.delete_ledger_item(_get_data_file(), kind=kind, item_id=item_id)
         logger.info("[RESPONSE] DELETE /api/item/%s/%s 완료", kind, item_id)
         return jsonify(result), 200
     except ValueError as exc:
@@ -206,8 +242,12 @@ def delete_item(kind, item_id):
 def reset_points():
     """저장된 모든 포인트 데이터를 초기화한다."""
     logger.info("[REQUEST] DELETE /api/reset")
+    body = request.get_json(silent=True) or {}
     try:
-        result = calculator.reset_data(_get_data_file())
+        if "ledger" in body:
+            result = calculator.process_reset()
+        else:
+            result = calculator.reset_data(_get_data_file())
         logger.info("[RESPONSE] DELETE /api/reset 초기화 완료")
         return jsonify(result), 200
     except Exception as exc:

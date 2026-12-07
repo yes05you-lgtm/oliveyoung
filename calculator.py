@@ -610,3 +610,187 @@ def delete_ledger_item(file_path, kind, item_id, today=None):
     )
     res["settings"] = data["settings"]
     return res
+
+
+def normalize_data(raw_data):
+    """클라이언트에서 전달된 ledger 딕셔너리를 표준 구조로 정규화한다."""
+    if not isinstance(raw_data, dict):
+        raw_data = {}
+    settings = raw_data.get("settings")
+    if not isinstance(settings, dict):
+        settings = {"reference_date": None, "weekly_work_days": []}
+    return {
+        "settings": {
+            "reference_date": settings.get("reference_date"),
+            "weekly_work_days": list(settings.get("weekly_work_days") or []),
+        },
+        "initial_points": list(raw_data.get("initial_points") or []),
+        "work_logs": list(raw_data.get("work_logs") or []),
+        "use_logs": list(raw_data.get("use_logs") or []),
+    }
+
+
+def _build_stateless_response(data, today=None):
+    eff_today = _resolve_today(data, today=today)
+    res = recalculate_ledger(
+        data["work_logs"],
+        data["use_logs"],
+        initial_points=data["initial_points"],
+        today=eff_today,
+    )
+    res["settings"] = data["settings"]
+    res["ledger"] = data
+    return res
+
+
+def process_get_ledger(raw_data, today=None):
+    """메모리 상의 ledger 데이터를 최신 날짜 기준으로 재계산한다."""
+    return _build_stateless_response(normalize_data(raw_data), today=today)
+
+
+def process_initial_setup(
+    raw_data,
+    reference_date_str,
+    total_points,
+    expire_date_str,
+    expiring_points,
+    weekly_work_days=None,
+    expire_days=DEFAULT_EXPIRE_DAYS,
+    today=None,
+):
+    """메모리 상의 ledger에 기준 날짜, 보유 포인트, 소멸 포인트, 주 소정 근무일을 반영한다."""
+    ref_dt = parse_date(reference_date_str)
+    try:
+        total_val = int(total_points) if total_points not in (None, "") else 0
+    except (TypeError, ValueError):
+        raise ValueError("보유 포인트는 숫자로 입력해 주세요.")
+    if total_val < 0:
+        raise ValueError("보유 포인트는 0 이상이어야 합니다.")
+
+    try:
+        expiring_val = int(expiring_points) if expiring_points not in (None, "") else 0
+    except (TypeError, ValueError):
+        raise ValueError("소멸 포인트는 숫자로 입력해 주세요.")
+    if expiring_val < 0:
+        raise ValueError("소멸 포인트는 0 이상이어야 합니다.")
+    if expiring_val > total_val:
+        raise ValueError("소멸 포인트는 현재 보유 포인트보다 클 수 없습니다.")
+
+    new_initial = []
+    if expiring_val > 0:
+        new_initial.append(calculate_initial_entry(expire_date_str, expiring_val, detail="소멸 예정 보유 포인트"))
+    remaining_carry = total_val - expiring_val
+    if remaining_carry > 0:
+        default_carry_expire = (ref_dt + timedelta(days=expire_days)).isoformat()
+        new_initial.append(
+            calculate_initial_entry(default_carry_expire, remaining_carry, detail="기존 보유 포인트 (잔여)")
+        )
+
+    valid_days = []
+    if isinstance(weekly_work_days, list):
+        valid_days = [d for d in weekly_work_days if d in ("월", "화", "수", "목", "금", "토", "일")]
+
+    data = normalize_data(raw_data)
+    data["settings"] = {
+        "reference_date": ref_dt.isoformat(),
+        "weekly_work_days": valid_days,
+    }
+    existing_initial_keys = {
+        (item.get("expire_date"), item.get("earned_points"), item.get("detail"))
+        for item in data["initial_points"]
+    }
+    for item in new_initial:
+        key = (item.get("expire_date"), item.get("earned_points"), item.get("detail"))
+        if key not in existing_initial_keys:
+            data["initial_points"].append(item)
+            existing_initial_keys.add(key)
+
+    if valid_days:
+        kor_weekdays = ["월", "화", "수", "목", "금", "토", "일"]
+        existing_work_dates = {w["work_date"] for w in data["work_logs"]}
+        for offset in range(0, expire_days):
+            target_dt = ref_dt + timedelta(days=offset)
+            if kor_weekdays[target_dt.weekday()] in valid_days:
+                target_iso = target_dt.isoformat()
+                if target_iso not in existing_work_dates:
+                    entry = calculate_work_entry(target_iso, 7.5, points=DEFAULT_EARN_POINTS, expire_days=expire_days)
+                    entry["entry_type"] = "work"
+                    entry["id"] = f"w_{target_iso.replace('-', '')}_{uuid.uuid4().hex[:6]}"
+                    data["work_logs"].append(entry)
+                    existing_work_dates.add(target_iso)
+
+    return _build_stateless_response(data, today=today)
+
+
+def process_add_work(raw_data, work_dates, hours, points=DEFAULT_EARN_POINTS, expire_days=DEFAULT_EXPIRE_DAYS, today=None):
+    """메모리 상의 ledger에 근무 기록을 추가한다."""
+    if not isinstance(work_dates, list) or len(work_dates) == 0:
+        raise ValueError("근무 날짜를 입력해 주세요.")
+
+    new_entries = []
+    for date_str in sorted(set(work_dates)):
+        entry = calculate_work_entry(date_str, hours, points=points, expire_days=expire_days)
+        entry["entry_type"] = "work"
+        entry["id"] = f"w_{entry['work_date'].replace('-', '')}_{uuid.uuid4().hex[:6]}"
+        new_entries.append(entry)
+
+    data = normalize_data(raw_data)
+    existing_work_dates = {w.get("work_date") for w in data["work_logs"]}
+    for entry in new_entries:
+        if entry["work_date"] in existing_work_dates:
+            raise ValueError(f"{entry['work_date']} 근무 기록은 이미 등록되어 있습니다.")
+
+    data["work_logs"].extend(new_entries)
+    return _build_stateless_response(data, today=today)
+
+
+def process_add_use(raw_data, use_date_str, amount, memo="", today=None):
+    """메모리 상의 ledger에 포인트 사용 기록을 추가한다."""
+    use_entry = validate_use_entry(use_date_str, amount, memo=memo)
+    use_entry["id"] = f"u_{use_entry['use_date'].replace('-', '')}_{uuid.uuid4().hex[:6]}"
+
+    data = normalize_data(raw_data)
+    use_dt = parse_date(use_entry["use_date"])
+    current_ledger = recalculate_ledger(
+        data["work_logs"],
+        data["use_logs"],
+        initial_points=data["initial_points"],
+        today=use_dt,
+    )
+    all_entries = current_ledger["initial_points"] + current_ledger["work_logs"]
+    available_on_date = sum(
+        w["remaining_points"]
+        for w in all_entries
+        if w.get("eligible")
+        and w["remaining_points"] > 0
+        and parse_date(w["earned_date"]) <= use_dt <= parse_date(w["expire_date"])
+    )
+    if use_entry["amount"] > available_on_date:
+        raise ValueError(
+            f"{use_entry['use_date']} 기준 사용 가능한 포인트({available_on_date:,}P)보다 많은 금액({use_entry['amount']:,}P)은 사용할 수 없습니다."
+        )
+
+    data["use_logs"].append(use_entry)
+    return _build_stateless_response(data, today=today)
+
+
+def process_delete_item(raw_data, kind, item_id, today=None):
+    """메모리 상의 ledger에서 특정 항목을 삭제한다."""
+    key_map = {"initial": "initial_points", "work": "work_logs", "use": "use_logs"}
+    target_key = key_map.get(kind)
+    if not target_key:
+        raise ValueError("삭제할 항목 구분이 올바르지 않습니다.")
+
+    data = normalize_data(raw_data)
+    original_list = data.get(target_key, [])
+    filtered = [item for item in original_list if item.get("id") != item_id]
+    if len(filtered) == len(original_list):
+        raise ValueError("삭제할 내역을 찾을 수 없습니다.")
+
+    data[target_key] = filtered
+    return _build_stateless_response(data, today=today)
+
+
+def process_reset(today=None):
+    """빈 ledger를 반환한다."""
+    return _build_stateless_response(normalize_data({}), today=today)

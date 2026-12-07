@@ -41,6 +41,27 @@ function closeNicknameModal() {
   document.getElementById("nickname-modal").classList.add("hidden");
 }
 
+function getLedgerKey() {
+  return `oy_ledger_${currentNickname || "default"}`;
+}
+
+function getLocalLedger() {
+  try {
+    const raw = localStorage.getItem(getLedgerKey());
+    if (!raw) {
+      return { settings: { reference_date: null, weekly_work_days: [] }, initial_points: [], work_logs: [], use_logs: [] };
+    }
+    return JSON.parse(raw);
+  } catch {
+    return { settings: { reference_date: null, weekly_work_days: [] }, initial_points: [], work_logs: [], use_logs: [] };
+  }
+}
+
+function saveLocalLedger(ledger) {
+  if (!ledger) return;
+  localStorage.setItem(getLedgerKey(), JSON.stringify(ledger));
+}
+
 function apiFetch(url, options = {}) {
   const headers = { ...(options.headers || {}) };
   if (currentNickname) {
@@ -204,6 +225,10 @@ function renderLedger(data) {
     }
   }
 
+  if (data.ledger) {
+    saveLocalLedger(data.ledger);
+  }
+
   if (Array.isArray(data.errors) && data.errors.length > 0) {
     showAlert(data.errors.join(" / "), false);
   }
@@ -214,7 +239,11 @@ function renderLedger(data) {
 async function fetchPoints() {
   console.log("[FETCH]   포인트 현황 조회 요청");
   try {
-    const res = await apiFetch("/api/points");
+    const res = await apiFetch("/api/points", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ledger: getLocalLedger() }),
+    });
     const data = await res.json();
     if (!res.ok) {
       throw new Error(data.error || "포인트 현황을 불러오지 못했습니다.");
@@ -240,6 +269,7 @@ async function handleInitialSubmit(event) {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
+        ledger: getLocalLedger(),
         reference_date,
         total_points,
         expire_date,
@@ -271,7 +301,7 @@ async function handleWorkSubmit(event) {
     const res = await apiFetch("/api/work", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ work_date, hours }),
+      body: JSON.stringify({ ledger: getLocalLedger(), work_date, hours }),
     });
     const data = await res.json();
     if (!res.ok) {
@@ -296,7 +326,7 @@ async function handleUseSubmit(event) {
     const res = await apiFetch("/api/use", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ use_date, amount, memo }),
+      body: JSON.stringify({ ledger: getLocalLedger(), use_date, amount, memo }),
     });
     const data = await res.json();
     if (!res.ok) {
@@ -315,7 +345,11 @@ async function handleUseSubmit(event) {
 async function handleDeleteItem(kind, id) {
   if (!id) return;
   try {
-    const res = await apiFetch(`/api/item/${kind}/${id}`, { method: "DELETE" });
+    const res = await apiFetch(`/api/item/${kind}/${id}`, {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ledger: getLocalLedger() }),
+    });
     const data = await res.json();
     if (!res.ok) {
       throw new Error(data.error || "내역 삭제에 실패했습니다.");
@@ -333,11 +367,16 @@ async function handleReset() {
     return;
   }
   try {
-    const res = await apiFetch("/api/reset", { method: "DELETE" });
+    const res = await apiFetch("/api/reset", {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ledger: getLocalLedger() }),
+    });
     const data = await res.json();
     if (!res.ok) {
       throw new Error(data.error || "초기화에 실패했습니다.");
     }
+    localStorage.removeItem(getLedgerKey());
     localStorage.removeItem(NICKNAME_KEY);
     currentNickname = "";
     applyNicknameTitle("");
